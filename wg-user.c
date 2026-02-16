@@ -21,6 +21,7 @@
 #include <time.h>
 #include <netdb.h>
 #include "unetd.h"
+#include "pex-pqc.h"
 
 #define SOCK_PATH RUNSTATEDIR "/wireguard/"
 #define SOCK_SUFFIX ".sock"
@@ -343,6 +344,8 @@ wg_user_peer_update(struct network *net, struct network_peer *peer, enum wg_upda
 	}
 
 	wg_req_set(&req, "replace_allowed_ips", "true");
+	key_to_hex(key, wg_peer_psk(peer));
+	wg_req_set(&req, "preshared_key", key);
 	wg_user_peer_req_add_allowed_ip(&req, peer);
 	for_each_routed_host(host, net, peer)
 		wg_user_peer_req_add_allowed_ip(&req, &host->peer);

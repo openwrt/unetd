@@ -24,6 +24,7 @@
  */
 static char pex_tx_buf_storage[PEX_BUF_SIZE + 4] __attribute__((aligned(8)));
 static char * const pex_tx_buf = pex_tx_buf_storage + 4;
+static size_t pex_tx_max;
 static struct uloop_fd pex_fd, pex_unix_fd;
 static LIST_HEAD(requests);
 static struct uloop_timeout gc_timer;
@@ -104,6 +105,7 @@ struct pex_hdr *__pex_msg_init(const uint8_t *pubkey, uint8_t opcode)
 	hdr->opcode = opcode;
 	hdr->len = 0;
 	memcpy(hdr->id, pubkey, sizeof(hdr->id));
+	pex_tx_max = opcode >= PEX_MSG_PQC_M1A ? PEX_BUF_SIZE : PEX_MSG_MAX;
 
 	return hdr;
 }
@@ -141,7 +143,7 @@ void *pex_msg_append(size_t len)
 	int ofs = hdr->len + sizeof(struct pex_hdr);
 	void *buf = &pex_tx_buf[ofs];
 
-	if (PEX_BUF_SIZE - ofs < len)
+	if (pex_tx_max - ofs < len)
 		return NULL;
 
 	hdr->len += len;
@@ -353,8 +355,8 @@ pex_msg_update_response_fill(struct pex_msg_update_send_ctx *ctx)
 	int ofs = hdr->len + sizeof(struct pex_hdr);
 	int cur_len = ctx->rem;
 
-	if (cur_len > PEX_BUF_SIZE - ofs)
-		cur_len = PEX_BUF_SIZE - ofs;
+	if (cur_len > (int)pex_tx_max - ofs)
+		cur_len = (int)pex_tx_max - ofs;
 
 	memcpy(pex_msg_append(cur_len), ctx->cur, cur_len);
 	ctx->cur += cur_len;

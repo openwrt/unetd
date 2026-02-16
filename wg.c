@@ -32,6 +32,19 @@ void wg_cleanup_network(struct network *net)
 		net->wg.ops->cleanup(net);
 }
 
+const uint8_t *wg_peer_psk(struct network_peer *peer)
+{
+	static const uint8_t no_psk[WG_KEY_LEN];
+
+	switch (peer->pqc) {
+	case PQC_STRICT:
+	case PQC_ACTIVE:
+		return peer->psk;
+	default:
+		return no_psk;
+	}
+}
+
 static void
 wg_peer_set_connected(struct network *net, struct network_peer *peer, bool val)
 {

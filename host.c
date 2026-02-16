@@ -4,6 +4,10 @@
  */
 #include <libubox/avl-cmp.h>
 #include <libubox/blobmsg_json.h>
+#include <libubox/utils.h>
+#include <string.h>
+#include "random.h"
+#include "sntrup761.h"
 #include "unetd.h"
 
 static LIST_HEAD(old_hosts);
@@ -15,13 +19,70 @@ static int avl_key_cmp(const void *k1, const void *k2, void *ptr)
 }
 
 static bool
+network_peer_pqc_equal(struct network_peer *p1, struct network_peer *p2)
+{
+	if (p1->pqc == PQC_OFF || p2->pqc == PQC_OFF)
+		return p1->pqc == p2->pqc;
+
+	return !memcmp(p1->pqc_pub, p2->pqc_pub, sizeof(p1->pqc_pub));
+}
+
+static bool
 network_peer_equal(struct network_peer *p1, struct network_peer *p2)
 {
 	return !memcmp(&p1->local_addr, &p2->local_addr, sizeof(p1->local_addr)) &&
 	       blob_attr_equal(p1->ipaddr, p2->ipaddr) &&
 	       blob_attr_equal(p1->subnet, p2->subnet) &&
 	       p1->port == p2->port &&
-	       p1->indirect == p2->indirect;
+	       p1->indirect == p2->indirect &&
+	       network_peer_pqc_equal(p1, p2);
+}
+
+static void
+network_peer_pqc_init(struct network *net, struct network_peer *peer)
+{
+	if (!net->net_config.pqc || !peer->has_pqc_pub)
+		return;
+
+	/* a random PSK blocks WireGuard handshakes until the PQC handshake is done */
+	peer->pqc = PQC_STRICT;
+	randombytes(peer->psk, sizeof(peer->psk));
+	pex_pqc_ctx_init(net, peer);
+}
+
+/*
+ * Keep the PSK that WireGuard uses on a live peer across network data
+ * updates: a peer that gains PQC keeps working without a PSK until its first
+ * PQC handshake.
+ */
+static void
+network_peer_pqc_update(struct network_peer *h_new, struct network_peer *h_old)
+{
+	if (h_new->pqc == PQC_OFF)
+		return;
+
+	if (h_old->pqc == PQC_OFF) {
+		h_new->pqc = PQC_PENDING;
+		memset(h_new->psk, 0, sizeof(h_new->psk));
+		pex_pqc_force_handshake(h_new);
+		return;
+	}
+
+	h_new->pqc = h_old->pqc;
+	memcpy(h_new->psk, h_old->psk, sizeof(h_new->psk));
+	if (memcmp(h_new->pqc_pub, h_old->pqc_pub, sizeof(h_new->pqc_pub)) != 0) {
+		pex_pqc_force_handshake(h_new);
+		return;
+	}
+
+	memcpy(&h_new->kex_ctx, &h_old->kex_ctx, sizeof(h_new->kex_ctx));
+}
+
+static void
+network_peer_free_secrets(struct network_peer *peer)
+{
+	explicit_bzero(peer->psk, sizeof(peer->psk));
+	explicit_bzero(&peer->kex_ctx, sizeof(peer->kex_ctx));
 }
 
 static const char *
@@ -85,6 +146,7 @@ network_peer_update(struct vlist_tree *tree,
 
 	if (h_new && h_old) {
 		memcpy(&h_new->state, &h_old->state, sizeof(h_new->state));
+		network_peer_pqc_update(h_new, h_old);
 
 		if (network_peer_equal(h_new, h_old)) {
 			if (!network_peer_gateway_equal(h_new, h_old)) {
@@ -167,6 +229,7 @@ network_host_add_group(struct network *net, struct network_host *host,
 
 enum {
 	NETWORK_HOST_KEY,
+	NETWORK_HOST_PQC_KEY,
 	NETWORK_HOST_GROUPS,
 	NETWORK_HOST_IPADDR,
 	NETWORK_HOST_SUBNET,
@@ -180,6 +243,7 @@ enum {
 
 static const struct blobmsg_policy host_policy[__NETWORK_HOST_MAX] = {
 	[NETWORK_HOST_KEY] = { "key", BLOBMSG_TYPE_STRING },
+	[NETWORK_HOST_PQC_KEY] = { "pqc-key", BLOBMSG_TYPE_STRING },
 	[NETWORK_HOST_GROUPS] = { "groups", BLOBMSG_TYPE_ARRAY },
 	[NETWORK_HOST_IPADDR] = { "ipaddr", BLOBMSG_TYPE_ARRAY },
 	[NETWORK_HOST_SUBNET] = { "subnet", BLOBMSG_TYPE_ARRAY },
@@ -196,11 +260,13 @@ network_host_create(struct network *net, struct blob_attr *attr, bool dynamic)
 	struct blob_attr *tb[__NETWORK_HOST_MAX];
 	struct blob_attr *cur, *ipaddr, *subnet, *meta;
 	uint8_t key[CURVE25519_KEY_SIZE];
+	uint8_t pqc_key[SNTRUP761_PUB_SIZE] = {0};
 	struct network_host *host = NULL;
 	struct network_peer *peer;
 	size_t ipaddr_len, subnet_len, meta_len;
 	const char *endpoint, *gateway;
 	char *endpoint_buf, *gateway_buf;
+	bool has_pqc_key = false;
 	int rem;
 
 	blobmsg_parse(host_policy, __NETWORK_HOST_MAX, tb, blobmsg_data(attr), blobmsg_len(attr));
@@ -236,6 +302,11 @@ network_host_create(struct network *net, struct blob_attr *attr, bool dynamic)
 	if (b64_decode(blobmsg_get_string(tb[NETWORK_HOST_KEY]), key,
 		       sizeof(key)) != sizeof(key))
 		return;
+
+	if (tb[NETWORK_HOST_PQC_KEY] &&
+	    b64_decode(blobmsg_get_string(tb[NETWORK_HOST_PQC_KEY]),
+		       pqc_key, SNTRUP761_PUB_SIZE) == SNTRUP761_PUB_SIZE)
+		has_pqc_key = true;
 
 	if (dynamic) {
 		struct network_dynamic_peer *dyn_peer;
@@ -297,6 +368,10 @@ network_host_create(struct network *net, struct blob_attr *attr, bool dynamic)
 	if ((cur = tb[NETWORK_HOST_META]) != NULL && meta_len)
 		peer->meta = memcpy(meta, cur, meta_len);
 	memcpy(peer->key, key, sizeof(key));
+	if (has_pqc_key) {
+		memcpy(peer->pqc_pub, pqc_key, sizeof(pqc_key));
+		peer->has_pqc_pub = true;
+	}
 
 	memcpy(&peer->local_addr.network_id,
 		   &net->net_config.addr.network_id,
@@ -357,8 +432,10 @@ network_hosts_load_dynamic_peers(struct network *net)
 
 	blob_buf_free(&b);
 
-	list_for_each_entry(dyn, &net->dynamic_peers, list)
+	list_for_each_entry(dyn, &net->dynamic_peers, list) {
+		network_peer_pqc_init(net, &dyn->peer);
 		vlist_add(&net->peers, &dyn->peer.node, &dyn->peer.key);
+	}
 }
 
 static void
@@ -368,6 +445,7 @@ network_host_free_dynamic_peers(struct list_head *list)
 
 	list_for_each_entry_safe(dyn, dyn_tmp, list, list) {
 		list_del(&dyn->list);
+		network_peer_free_secrets(&dyn->peer);
 		free(dyn);
 	}
 }
@@ -431,6 +509,41 @@ network_hosts_refresh_gateways(struct network *net)
 	}
 }
 
+static const char *
+network_pqc_local_error(struct network *net, struct network_peer *local)
+{
+	if (!net->config.has_pqc_sec)
+		return "missing_key";
+
+	if (memcmp(local->pqc_pub, net->config.pqc_pub, sizeof(local->pqc_pub)) != 0)
+		return "key_mismatch";
+
+	if (net->config.type != NETWORK_TYPE_DYNAMIC)
+		return "unsupported_network_type";
+
+	return NULL;
+}
+
+/*
+ * PQC must be decided the same way on both ends of a link: a host that does
+ * not use its own pqc-key from the network data uses PQC with no peer.
+ */
+static bool
+network_pqc_local_check(struct network *net, struct network_peer *local)
+{
+	if (!local->has_pqc_pub)
+		return false;
+
+	net->pqc_local_error = network_pqc_local_error(net, local);
+	if (!net->pqc_local_error)
+		return true;
+
+	fprintf(stderr, "Network %s: PQC disabled for all peers, local pqc-key error: %s\n",
+		network_name(net), net->pqc_local_error);
+
+	return false;
+}
+
 static void
 __network_hosts_update_done(struct network *net, bool free_net)
 {
@@ -439,6 +552,7 @@ __network_hosts_update_done(struct network *net, bool free_net)
 	const char *local_name;
 
 	list_splice_init(&net->dynamic_peers, &old_dynamic);
+	net->pqc_local_error = NULL;
 	if (free_net)
 		goto out;
 
@@ -447,6 +561,7 @@ __network_hosts_update_done(struct network *net, bool free_net)
 		goto out;
 
 	local_name = network_host_name(local);
+	net->net_config.pqc = network_pqc_local_check(net, &local->peer);
 
 	if (net->net_config.local_host_changed)
 		wg_init_local(net, &local->peer);
@@ -459,6 +574,7 @@ __network_hosts_update_done(struct network *net, bool free_net)
 			host->peer.indirect = true;
 		if (local->gateway && strcmp(local->gateway, network_host_name(host)) != 0)
 			host->peer.indirect = true;
+		network_peer_pqc_init(net, &host->peer);
 		vlist_add(&net->peers, &host->peer.node, host->peer.key);
 	}
 
@@ -474,6 +590,7 @@ out:
 
 	list_for_each_entry_safe(host, tmp, &old_hosts, node.list) {
 		list_del(&host->node.list);
+		network_peer_free_secrets(&host->peer);
 		free(host);
 	}
 }
@@ -524,11 +641,19 @@ network_hosts_connect_cb(struct uloop_timeout *t)
 		host->peer.state.num_net_queries = 0;
 	net->num_net_queries = 0;
 
-	if (!net->net_config.keepalive || !net->net_config.local_host) {
-		/* keep the timer alive, it resets the query rate limits above */
-		uloop_timeout_set(t, 1000);
-		return;
+	/* keep the timer alive on early exit, it resets the query rate limits above */
+	if (!net->net_config.local_host)
+		goto rearm;
+
+	vlist_for_each_element(&net->peers, peer, node) {
+		if (peer->pqc == PQC_OFF || peer->indirect)
+			continue;
+
+		pex_pqc_poll(net, peer);
 	}
+
+	if (!net->net_config.keepalive)
+		goto rearm;
 
 	wg_peer_refresh(net);
 
@@ -549,6 +674,7 @@ network_hosts_connect_cb(struct uloop_timeout *t)
 
 	network_pex_event(net, NULL, PEX_EV_QUERY);
 
+rearm:
 	uloop_timeout_set(t, 1000);
 }
 
