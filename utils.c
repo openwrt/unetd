@@ -326,6 +326,7 @@ int sendto_rawudp(int fd, const void *addr, void *ip_hdr, size_t ip_hdrlen,
 		  const void *data, size_t len)
 {
 	const struct sockaddr *sa = addr;
+	struct sockaddr_in6 in6;
 	struct iovec iov[2] = {
 		{ .iov_base = ip_hdr, .iov_len = ip_hdrlen },
 		{ .iov_base = (void *)data, .iov_len = len }
@@ -336,10 +337,15 @@ int sendto_rawudp(int fd, const void *addr, void *ip_hdr, size_t ip_hdrlen,
 		.msg_iovlen = ARRAY_SIZE(iov),
 	};
 
-	if (sa->sa_family == AF_INET6)
-		msg.msg_namelen = sizeof(struct sockaddr_in6);
-	else
+	if (sa->sa_family == AF_INET6) {
+		/* the port of a raw IPv6 socket sets the flow protocol */
+		memcpy(&in6, addr, sizeof(in6));
+		in6.sin6_port = htons(IPPROTO_UDP);
+		msg.msg_name = &in6;
+		msg.msg_namelen = sizeof(in6);
+	} else {
 		msg.msg_namelen = sizeof(struct sockaddr_in);
+	}
 
 	fixup_ip_udp_header(ip_hdr, ip_hdrlen, data, len);
 

@@ -629,7 +629,7 @@ int pex_open(void *addr, size_t addr_len, pex_recv_cb_t cb, bool server)
 	pex_recv_cb = cb;
 
 	if (server) {
-		pex_raw_v4_fd = fd = socket(PF_INET, SOCK_RAW, IPPROTO_UDP);
+		pex_raw_v4_fd = fd = socket(PF_INET, SOCK_RAW, IPPROTO_RAW);
 		if (fd < 0)
 			return -1;
 
@@ -637,7 +637,7 @@ int pex_open(void *addr, size_t addr_len, pex_recv_cb_t cb, bool server)
 		setsockopt(fd, IPPROTO_IP, IP_HDRINCL, &yes, sizeof(yes));
 
 #ifdef linux
-		pex_raw_v6_fd = fd = socket(PF_INET6, SOCK_RAW, IPPROTO_UDP);
+		pex_raw_v6_fd = fd = socket(PF_INET6, SOCK_RAW, IPPROTO_RAW);
 		if (fd < 0)
 			goto close_raw;
 
