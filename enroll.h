@@ -11,6 +11,7 @@
 #include "utils.h"
 #include "curve25519.h"
 #include "sha512.h"
+#include "sntrup761.h"
 
 #define ENROLL_SESSION_ID_LEN 4
 #define ENROLL_HASH_SIZE 32
@@ -30,7 +31,13 @@ struct enroll_peer {
 	uint8_t pubkey[CURVE25519_KEY_SIZE];
 
 	struct blob_attr *enroll_meta;
+	struct blob_attr *accept_meta;
 	uint8_t enroll_key[CURVE25519_KEY_SIZE];
+
+	uint8_t pqc_hash[ENROLL_HASH_SIZE];
+	uint8_t pqc_pub[SNTRUP761_PUB_SIZE];
+	uint8_t pqc_rx_mask;
+	bool has_pqc_hash;
 
 	bool has_secret;
 	bool has_key;
@@ -47,7 +54,11 @@ struct enroll_state {
 
 	struct uloop_timeout timeout;
 	struct uloop_timeout connect_timer;
+	struct uloop_timeout pqc_timer;
 	uint8_t privkey[2 * CURVE25519_KEY_SIZE];
+	uint8_t pqc_sec[SNTRUP761_SEC_SIZE];
+	uint8_t pqc_pub[SNTRUP761_PUB_SIZE];
+	bool pqc;
 	uint8_t pubkey[CURVE25519_KEY_SIZE];
 	uint64_t nonce;
 
@@ -72,6 +83,7 @@ enum {
 	ENROLL_START_ATTR_ENROLL_SECRET,
 	ENROLL_START_ATTR_ENROLL_INFO,
 	ENROLL_START_ATTR_INFO,
+	ENROLL_START_ATTR_PQC,
 	__ENROLL_START_ATTR_MAX,
 };
 

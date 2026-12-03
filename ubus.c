@@ -52,6 +52,17 @@ ubus_network_del(struct ubus_context *ctx, struct ubus_object *obj,
 	return 0;
 }
 
+void blobmsg_add_b64(struct blob_buf *buf, const char *name, const void *data,
+		     size_t len)
+{
+	size_t str_len = B64_ENCODE_LEN(len);
+	char *str;
+
+	str = blobmsg_alloc_string_buffer(buf, name, str_len);
+	b64_encode(data, len, str, str_len);
+	blobmsg_add_string_buffer(buf);
+}
+
 static void
 __network_dump(struct blob_buf *buf, struct network *net)
 {

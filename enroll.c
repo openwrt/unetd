@@ -15,6 +15,14 @@
 
 #define CHAINING_KEY_STR "unetd enroll"
 
+/*
+ * The public key does not fit into one datagram below the IPv6 minimum MTU.
+ * SNTRUP761_PUB_SIZE is even, so both chunks have the same size.
+ */
+#define ENROLL_PQC_CHUNK_SIZE	(SNTRUP761_PUB_SIZE / 2)
+#define ENROLL_PQC_CHUNK_MASK	0x3
+#define ENROLL_PQC_INTERVAL	3000
+
 static struct enroll_state *state;
 static uint8_t chaining_hash[SHA512_HASH_SIZE];
 static struct blob_buf b;
@@ -25,6 +33,7 @@ enum msg_id {
 	MSG_ID_C_ANNOUNCE,
 	MSG_ID_S_CONFIRM,
 	MSG_ID_C_ACCEPT,
+	MSG_ID_C_PQC_KEY,
 	__MSG_ID_MAX
 };
 
@@ -32,6 +41,7 @@ static const char * const msg_op_names[] = {
 	[MSG_ID_C_DISCOVERY] = "discovery",
 	[MSG_ID_C_ANNOUNCE] = "announce",
 	[MSG_ID_C_ACCEPT] = "accept",
+	[MSG_ID_C_PQC_KEY] = "pqc_key",
 	[MSG_ID_S_DISCOVERY] = "discovery",
 	[MSG_ID_S_CONFIRM] = "confirm",
 };
@@ -57,6 +67,9 @@ enum {
 	ENROLL_ATTR_HASH,
 	ENROLL_ATTR_SECRET,
 	ENROLL_ATTR_INFO,
+	ENROLL_ATTR_PQC_HASH,
+	ENROLL_ATTR_OFFSET,
+	ENROLL_ATTR_DATA,
 	__ENROLL_ATTR_MAX
 };
 
@@ -65,6 +78,9 @@ static const struct blobmsg_policy enroll_policy[__ENROLL_ATTR_MAX] = {
 	[ENROLL_ATTR_HASH] = { "hash", BLOBMSG_TYPE_STRING },
 	[ENROLL_ATTR_SECRET] = { "secret", BLOBMSG_TYPE_STRING },
 	[ENROLL_ATTR_INFO] = { "info", BLOBMSG_TYPE_TABLE },
+	[ENROLL_ATTR_PQC_HASH] = { "pqc_hash", BLOBMSG_TYPE_STRING },
+	[ENROLL_ATTR_OFFSET] = { "offset", BLOBMSG_TYPE_INT32 },
+	[ENROLL_ATTR_DATA] = { "data", BLOBMSG_TYPE_UNSPEC },
 };
 
 static struct blob_attr *tb[__ENROLL_ATTR_MAX];
@@ -140,12 +156,7 @@ enroll_parse_secret(uint8_t *hash)
 static void
 enroll_add_b64(const char *name, const void *data, size_t len)
 {
-	size_t str_len = B64_ENCODE_LEN(len);
-	char *str;
-
-	str = blobmsg_alloc_string_buffer(&b, name, str_len);
-	b64_encode(data, len, str, str_len);
-	blobmsg_add_string_buffer(&b);
+	blobmsg_add_b64(&b, name, data, len);
 }
 
 static void
@@ -226,7 +237,24 @@ enroll_peer_free(struct enroll_peer *peer)
 {
 	avl_delete(&state->peers, &peer->node);
 	free(peer->enroll_meta);
+	free(peer->accept_meta);
 	free(peer);
+}
+
+static void
+enroll_pqc_hash(uint8_t *hash, const uint8_t *pub)
+{
+	struct sha512_state s;
+
+	sha512_init(&s);
+	sha512_add(&s, pub, SNTRUP761_PUB_SIZE);
+	memcpy(hash, sha512_final_get(&s), ENROLL_HASH_SIZE);
+}
+
+static bool
+enroll_peer_pqc_pending(struct enroll_peer *peer)
+{
+	return peer->has_pqc_hash && peer->pqc_rx_mask != ENROLL_PQC_CHUNK_MASK;
 }
 
 static void
@@ -410,11 +438,94 @@ enroll_recv_client_announce(const struct enroll_msg_hdr *hdr,
 		return;
 
 	memcpy(peer->enroll_key, pubkey, sizeof(peer->enroll_key));
-	peer->has_key = true;
+	if (!peer->has_pqc_hash &&
+	    enroll_parse_b64(peer->pqc_hash, tb[ENROLL_ATTR_PQC_HASH], ENROLL_HASH_SIZE))
+		peer->has_pqc_hash = true;
+	peer->has_key = !enroll_peer_pqc_pending(peer);
 	peer->has_secret = valid_secret;
 	enroll_peer_notify(peer);
-	if (valid_secret && state->auto_accept)
+	if (peer->has_key && valid_secret && state->auto_accept)
 		enroll_peer_accept(peer, NULL);
+}
+
+static void
+enroll_peer_pqc_complete(struct enroll_peer *peer)
+{
+	uint8_t hash[ENROLL_HASH_SIZE];
+
+	enroll_pqc_hash(hash, peer->pqc_pub);
+	if (memcmp(hash, peer->pqc_hash, sizeof(hash)) != 0) {
+		D("PQC key does not match the announced hash");
+		peer->pqc_rx_mask = 0;
+		return;
+	}
+
+	peer->has_key = true;
+	enroll_peer_notify(peer);
+	if (peer->accepted || (peer->has_secret && state->auto_accept))
+		enroll_peer_accept(peer, peer->accept_meta);
+}
+
+static void
+enroll_recv_client_pqc_key(const struct enroll_msg_hdr *hdr,
+			   struct enroll_msg_key_data *key_data,
+			   struct sockaddr_in6 *addr)
+{
+	struct enroll_peer *peer;
+	unsigned int chunk;
+	size_t ofs, len;
+
+	if (!tb[ENROLL_ATTR_OFFSET] || !tb[ENROLL_ATTR_DATA]) {
+		D("Invalid client PQC key message");
+		return;
+	}
+
+	ofs = blobmsg_get_u32(tb[ENROLL_ATTR_OFFSET]);
+	len = blobmsg_data_len(tb[ENROLL_ATTR_DATA]);
+	if (ofs % ENROLL_PQC_CHUNK_SIZE || ofs >= SNTRUP761_PUB_SIZE ||
+	    len != ENROLL_PQC_CHUNK_SIZE) {
+		D("Invalid client PQC key chunk");
+		return;
+	}
+
+	peer = enroll_get_peer(hdr, addr, key_data, NULL);
+	if (!peer || !enroll_peer_pqc_pending(peer))
+		return;
+
+	chunk = ofs / ENROLL_PQC_CHUNK_SIZE;
+	memcpy(peer->pqc_pub + ofs, blobmsg_data(tb[ENROLL_ATTR_DATA]), len);
+	peer->pqc_rx_mask |= 1 << chunk;
+	if (!enroll_peer_pqc_pending(peer))
+		enroll_peer_pqc_complete(peer);
+}
+
+static void
+enroll_send_client_pqc_key(struct enroll_peer *peer)
+{
+	size_t ofs;
+
+	for (ofs = 0; ofs < SNTRUP761_PUB_SIZE; ofs += ENROLL_PQC_CHUNK_SIZE) {
+		blob_buf_init(&b, 0);
+		blobmsg_add_u32(&b, "offset", ofs);
+		blobmsg_add_field(&b, BLOBMSG_TYPE_UNSPEC, "data",
+				  state->pqc_pub + ofs, ENROLL_PQC_CHUNK_SIZE);
+		enroll_msg_send(MSG_ID_C_PQC_KEY, b.head, peer->pubkey, &peer->addr);
+	}
+}
+
+/*
+ * The server answers the discovery of a client only once, so the announce is
+ * not repeated: resend the key chunks until the server confirms.
+ */
+static void
+enroll_pqc_timer_cb(struct uloop_timeout *t)
+{
+	struct enroll_peer *peer;
+
+	uloop_timeout_set(t, ENROLL_PQC_INTERVAL);
+	avl_for_each_element(&state->peers, peer, node)
+		if (!peer->confirmed)
+			enroll_send_client_pqc_key(peer);
 }
 
 static void
@@ -452,6 +563,11 @@ enroll_send_client_announce(struct enroll_peer *peer, struct blob_attr *meta)
 		curve25519_clamp_secret(hmac + CURVE25519_KEY_SIZE);
 		curve25519_generate_public(hmac, hmac + CURVE25519_KEY_SIZE);
 		enroll_add_secret(hmac);
+	}
+
+	if (state->pqc) {
+		enroll_pqc_hash(hmac, state->pqc_pub);
+		enroll_add_b64("pqc_hash", hmac, ENROLL_HASH_SIZE);
 	}
 
 	enroll_add_info(meta);
@@ -524,6 +640,8 @@ enroll_recv_server_discovery(const struct enroll_msg_hdr *hdr,
 		return;
 
 	enroll_send_client_announce(peer, state->meta);
+	if (state->pqc)
+		enroll_send_client_pqc_key(peer);
 	enroll_peer_notify(peer);
 }
 
@@ -666,6 +784,8 @@ void pex_enroll_recv(void *data, size_t len, struct sockaddr_in6 *addr)
 		return enroll_recv_client_announce(hdr, &key_data, addr);
 	case MSG_ID_C_ACCEPT:
 		return enroll_recv_client_accept(hdr, &key_data, addr);
+	case MSG_ID_C_PQC_KEY:
+		return enroll_recv_client_pqc_key(hdr, &key_data, addr);
 	case MSG_ID_S_DISCOVERY:
 		return enroll_recv_server_discovery(hdr, &key_data, addr);
 	case MSG_ID_S_CONFIRM:
@@ -696,9 +816,17 @@ void enroll_peer_info(struct blob_buf *buf, struct enroll_peer *peer)
 		blobmsg_add_key(buf, "local_key", local_key);
 		curve25519_generate_public(local_pubkey, local_key);
 		blobmsg_add_key(buf, "local_pubkey", local_pubkey);
+		if (state->pqc)
+			blobmsg_add_b64(buf, "local_pqc_key", state->pqc_sec,
+					sizeof(state->pqc_sec));
 	}
 	if (peer->has_key)
 		blobmsg_add_key(buf, "enroll_key", peer->enroll_key);
+	if (peer->has_pqc_hash && !enroll_peer_pqc_pending(peer))
+		blobmsg_add_b64(buf, "enroll_pqc_key", peer->pqc_pub,
+				sizeof(peer->pqc_pub));
+	else if (peer->has_pqc_hash)
+		blobmsg_add_u8(buf, "pqc_pending", true);
 	if (peer->enroll_meta)
 		blobmsg_add_field(buf, BLOBMSG_TYPE_TABLE, "enroll_meta",
 				  blobmsg_data(peer->enroll_meta),
@@ -714,7 +842,16 @@ void enroll_peer_accept(struct enroll_peer *peer, struct blob_attr *meta)
 	peer->accepted = true;
 	enroll_peer_notify(peer);
 	if (state->net) {
-		enroll_send_server_confirm(peer, meta);
+		if (peer->has_key) {
+			enroll_send_server_confirm(peer, meta);
+			return;
+		}
+
+		/* confirm once the PQC key of the client is complete */
+		if (meta && meta != peer->accept_meta) {
+			free(peer->accept_meta);
+			peer->accept_meta = blob_memdup(meta);
+		}
 		return;
 	}
 
@@ -754,6 +891,7 @@ const struct blobmsg_policy enroll_start_policy[__ENROLL_START_ATTR_MAX] = {
 	[ENROLL_START_ATTR_ENROLL_SECRET] = { "enroll_secret", BLOBMSG_TYPE_STRING },
 	[ENROLL_START_ATTR_ENROLL_INFO] = { "enroll_info", BLOBMSG_TYPE_TABLE },
 	[ENROLL_START_ATTR_INFO] = { "info", BLOBMSG_TYPE_TABLE },
+	[ENROLL_START_ATTR_PQC] = { "pqc", BLOBMSG_TYPE_BOOL },
 };
 
 int enroll_start(struct blob_attr *data)
@@ -849,6 +987,14 @@ int enroll_start(struct blob_attr *data)
 	if (interval && state->n_connect)
 		uloop_timeout_set(&state->connect_timer, 10);
 
+	if (!net && (cur = tb[ENROLL_START_ATTR_PQC]) != NULL &&
+	    blobmsg_get_bool(cur)) {
+		sntrup761_keypair(state->pqc_pub, state->pqc_sec);
+		state->pqc = true;
+		state->pqc_timer.cb = enroll_pqc_timer_cb;
+		uloop_timeout_set(&state->pqc_timer, ENROLL_PQC_INTERVAL);
+	}
+
 	return 0;
 }
 
@@ -864,6 +1010,8 @@ void enroll_stop(void)
 
 	uloop_timeout_cancel(&state->timeout);
 	uloop_timeout_cancel(&state->connect_timer);
+	uloop_timeout_cancel(&state->pqc_timer);
+	explicit_bzero(state->pqc_sec, sizeof(state->pqc_sec));
 	free(state);
 	state = NULL;
 }
