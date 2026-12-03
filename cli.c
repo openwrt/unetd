@@ -26,9 +26,13 @@
 #include "random.h"
 #include "pex-msg.h"
 #include "sntrup761.h"
+#include "mldsa.h"
 
-#define MAX_SECKEY_SIZE SNTRUP761_SEC_SIZE
-#define MAX_KEY_SIZE MAX_SECKEY_SIZE
+#define _max(a, b) ((a) > (b) ? (a) : (b))
+
+#define MAX_PUBKEY_SIZE _max(MLD_44_PUBLICKEYBYTES, SNTRUP761_PUB_SIZE)
+#define MAX_SECKEY_SIZE _max(MLD_44_SECRETKEYBYTES, SNTRUP761_SEC_SIZE)
+#define MAX_KEY_SIZE _max(MAX_PUBKEY_SIZE, MAX_SECKEY_SIZE)
 
 static uint8_t peerkey[EDSIGN_PUBLIC_KEY_SIZE];
 static uint8_t pubkey[EDSIGN_PUBLIC_KEY_SIZE];
@@ -48,7 +52,6 @@ static FILE *out_file;
 static bool quiet;
 static bool sync_done;
 static bool pq_keys;
-static bool seeded;
 static bool has_key, has_xor;
 static int password_prompt;
 static enum {
@@ -501,21 +504,27 @@ static int cmd_host_pubkey(int argc, char **argv)
 	return 0;
 }
 
-static bool pq_signing_key_check(void)
-{
-	if (!pq_keys && !seckey_pq_len && !pubkey_pq_len)
-		return true;
-
-	INFO("Post-quantum signing keys are not supported\n");
-	return false;
-}
-
 static int cmd_pubkey(int argc, char **argv)
 {
-	if (!pq_signing_key_check())
-		return 1;
+	size_t pq_len = 0;
 
-	print_key(pubkey, NULL, 0);
+	if (seckey_pq_len) {
+		if (seckey_pq_len != MLD_44_SECRETKEYBYTES) {
+			INFO("Post-quantum signing key missing/invalid\n");
+			return 1;
+		}
+
+		MLD_44_ref_pubkey(pubkey_pq, seckey_pq);
+		pq_len = MLD_44_PUBLICKEYBYTES;
+	} else if (pq_keys || pubkey_pq_len) {
+		if (pubkey_pq_len != MLD_44_PUBLICKEYBYTES) {
+			INFO("Invalid post-quantum signing key\n");
+			return 1;
+		}
+		pq_len = MLD_44_PUBLICKEYBYTES;
+	}
+
+	print_key(pubkey, pubkey_pq, pq_len);
 
 	return 0;
 }
@@ -537,12 +546,8 @@ static int cmd_generate_host(int argc, char **argv)
 	generate_key();
 
 	if (pq_keys) {
-		if (seeded) {
-			INFO("Seeded post-quantum host keys are not supported\n");
-			return 1;
-		}
 		if (seckey_pq_len && seckey_pq_len != SNTRUP761_SEC_SIZE) {
-			INFO("Invalid post-quantum host key\n");
+			INFO("Seeded post-quantum host keys are not supported\n");
 			return 1;
 		}
 		if (!seckey_pq_len) {
@@ -559,11 +564,21 @@ static int cmd_generate_host(int argc, char **argv)
 
 static int cmd_generate(int argc, char **argv)
 {
-	if (!pq_signing_key_check())
-		return 1;
-
 	generate_key();
-	print_key(seckey, NULL, 0);
+
+	if (pq_keys) {
+		if (seckey_pq_len && seckey_pq_len != MLD_44_SECRETKEYBYTES) {
+			INFO("Invalid post-quantum signing key\n");
+			return 1;
+		}
+		if (!seckey_pq_len) {
+			MLD_44_ref_keypair(pubkey_pq, seckey_pq, NULL);
+			pubkey_pq_len = MLD_44_PUBLICKEYBYTES;
+			seckey_pq_len = MLD_44_SECRETKEYBYTES;
+		}
+	}
+
+	print_key(seckey, seckey_pq, pq_keys ? MLD_44_SECRETKEYBYTES : 0);
 
 	return 0;
 }
@@ -645,7 +660,7 @@ pbkdf2_hmac_sha512(uint8_t *dest, const void *key, size_t key_len,
 
 static bool parse_seed(const char *salt)
 {
-	uint8_t hash[SHA512_HASH_SIZE];
+	uint8_t hash[_max(SHA512_HASH_SIZE, MLDSA_SEEDBYTES)] = {};
 	char buf[256], *pw = buf;
 	unsigned long rounds;
 	size_t len = 0;
@@ -691,7 +706,17 @@ static bool parse_seed(const char *salt)
 	pbkdf2_hmac_sha512(hash, pw, len, salt, strlen(salt), rounds);
 	memcpy(seckey, hash, EDSIGN_PUBLIC_KEY_SIZE);
 	has_key = true;
-	seeded = true;
+
+	if (pq_keys) {
+		uint8_t pq_salt[SHA512_HASH_SIZE];
+
+		hmac_sha512(pq_salt, seckey, sizeof(seckey), salt, strlen(salt));
+		pbkdf2_hmac_sha512(hash, pw, len, pq_salt, sizeof(pq_salt), rounds);
+
+		MLD_44_ref_keypair(pubkey_pq, seckey_pq, hash);
+		pubkey_pq_len = MLD_44_PUBLICKEYBYTES;
+		seckey_pq_len = MLD_44_SECRETKEYBYTES;
+	}
 
 	return true;
 }
