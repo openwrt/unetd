@@ -39,6 +39,7 @@ enum pex_opcode {
 	PEX_MSG_PQC_M2B,
 	PEX_MSG_PQC_M1_REJECT,
 	PEX_MSG_PQC_REQUEST,
+	PEX_MSG_PQC_KEY_ANNOUNCE,
 };
 
 #define PEX_ID_LEN		8

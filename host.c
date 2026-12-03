@@ -79,6 +79,20 @@ network_peer_pqc_update(struct network_peer *h_new, struct network_peer *h_old)
 }
 
 static void
+network_peer_pqc_announce_update(struct network_peer *h_new,
+				 struct network_peer *h_old)
+{
+	if (!h_old->has_announced_pqc_pub ||
+	    (h_new->has_pqc_pub &&
+	     !memcmp(h_new->pqc_pub, h_old->announced_pqc_pub, sizeof(h_new->pqc_pub))))
+		return;
+
+	memcpy(h_new->announced_pqc_pub, h_old->announced_pqc_pub,
+	       sizeof(h_new->announced_pqc_pub));
+	h_new->has_announced_pqc_pub = true;
+}
+
+static void
 network_peer_free_secrets(struct network_peer *peer)
 {
 	explicit_bzero(peer->psk, sizeof(peer->psk));
@@ -147,6 +161,7 @@ network_peer_update(struct vlist_tree *tree,
 	if (h_new && h_old) {
 		memcpy(&h_new->state, &h_old->state, sizeof(h_new->state));
 		network_peer_pqc_update(h_new, h_old);
+		network_peer_pqc_announce_update(h_new, h_old);
 
 		if (network_peer_equal(h_new, h_old)) {
 			if (!network_peer_gateway_equal(h_new, h_old)) {

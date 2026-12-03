@@ -63,6 +63,41 @@ void blobmsg_add_b64(struct blob_buf *buf, const char *name, const void *data,
 	blobmsg_add_string_buffer(buf);
 }
 
+static const char *
+network_peer_pqc_name(struct network_peer *peer)
+{
+	switch (peer->pqc) {
+	case PQC_STRICT:
+		return "strict";
+	case PQC_PENDING:
+		return "pending";
+	case PQC_ACTIVE:
+		return "active";
+	default:
+		return "off";
+	}
+}
+
+static void
+network_peer_pqc_dump(struct blob_buf *buf, struct network_peer *peer)
+{
+	uint64_t last = peer->state.last_psk_handshake;
+	void *c;
+
+	if (peer->has_announced_pqc_pub)
+		blobmsg_add_b64(buf, "pqc_key_announced", peer->announced_pqc_pub,
+				sizeof(peer->announced_pqc_pub));
+
+	if (peer->pqc == PQC_OFF)
+		return;
+
+	c = blobmsg_open_table(buf, "pqc");
+	blobmsg_add_string(buf, "state", network_peer_pqc_name(peer));
+	if (last)
+		blobmsg_add_u64(buf, "last_handshake_sec", unet_gettime() - last);
+	blobmsg_close_table(buf, c);
+}
+
 static void
 __network_dump(struct blob_buf *buf, struct network *net)
 {
@@ -93,6 +128,12 @@ __network_dump(struct blob_buf *buf, struct network *net)
 
 	if (net->update_refused)
 		blobmsg_add_u32(buf, "update_refused", net->update_refused);
+
+	if (net->config.has_pqc_sec)
+		blobmsg_add_b64(buf, "local_pqc_key", net->config.pqc_pub,
+				sizeof(net->config.pqc_pub));
+	if (net->pqc_local_error)
+		blobmsg_add_string(buf, "pqc_local_error", net->pqc_local_error);
 
 	c = blobmsg_open_table(buf, "peers");
 	vlist_for_each_element(&net->peers, peer, node) {
@@ -125,6 +166,7 @@ __network_dump(struct blob_buf *buf, struct network *net)
 		if (peer->meta)
 			blobmsg_add_field(buf, BLOBMSG_TYPE_TABLE, "meta", blobmsg_data(peer->meta),
 					  blobmsg_data_len(peer->meta));
+		network_peer_pqc_dump(buf, peer);
 
 		blobmsg_close_table(buf, p);
 	}

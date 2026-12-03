@@ -423,6 +423,30 @@ network_pex_send_update_request(struct network *net, struct network_peer *peer,
 	pex_msg_send_ext(net, peer, addr);
 }
 
+/*
+ * Offer the local PQC public key to directly connected peers while the
+ * network data lacks it, so that an administrator can import it.
+ */
+static void
+network_pex_send_pqc_key(struct network *net, struct network_peer *peer)
+{
+	struct network_peer *local = &net->net_config.local_host->peer;
+	void *data;
+
+	if (!net->config.has_pqc_sec ||
+	    (local->has_pqc_pub &&
+	     !memcmp(local->pqc_pub, net->config.pqc_pub, sizeof(local->pqc_pub))))
+		return;
+
+	pex_msg_init(net, PEX_MSG_PQC_KEY_ANNOUNCE);
+	data = pex_msg_append(sizeof(net->config.pqc_pub));
+	if (!data)
+		return;
+
+	memcpy(data, net->config.pqc_pub, sizeof(net->config.pqc_pub));
+	pex_msg_send(net, peer);
+}
+
 void network_pex_event(struct network *net, struct network_peer *peer,
 		       enum pex_event ev)
 {
@@ -433,6 +457,7 @@ void network_pex_event(struct network *net, struct network_peer *peer,
 	case PEX_EV_HANDSHAKE:
 		peer->state.last_query_sent = 0;
 		pex_send_hello(net, peer);
+		network_pex_send_pqc_key(net, peer);
 		if (net->config.type == NETWORK_TYPE_DYNAMIC)
 			network_pex_send_update_request(net, peer, NULL);
 		break;
@@ -674,6 +699,26 @@ network_pex_recv_update_response(struct network *net, const uint8_t *data, size_
 }
 
 static void
+network_pex_recv_pqc_key(struct network *net, struct network_peer *peer,
+			 const uint8_t *data, size_t len)
+{
+	if (len < sizeof(peer->announced_pqc_pub))
+		return;
+
+	if (peer->has_pqc_pub &&
+	    !memcmp(peer->pqc_pub, data, sizeof(peer->pqc_pub))) {
+		peer->has_announced_pqc_pub = false;
+		return;
+	}
+
+	if (!peer->has_announced_pqc_pub)
+		D_PEER(net, peer, "received PQC key announcement");
+
+	memcpy(peer->announced_pqc_pub, data, sizeof(peer->announced_pqc_pub));
+	peer->has_announced_pqc_pub = true;
+}
+
+static void
 network_pex_recv(struct network *net, struct network_peer *peer, struct pex_hdr *hdr)
 {
 	const void *data = hdr + 1;
@@ -716,6 +761,9 @@ network_pex_recv(struct network *net, struct network_peer *peer, struct pex_hdr 
 	case PEX_MSG_PQC_M2B:
 	case PEX_MSG_PQC_M1_REJECT:
 	case PEX_MSG_PQC_REQUEST:
+		break;
+	case PEX_MSG_PQC_KEY_ANNOUNCE:
+		network_pex_recv_pqc_key(net, peer, data, hdr->len);
 		break;
 	}
 }
@@ -1093,6 +1141,7 @@ global_pex_recv(void *msg, size_t msg_len, struct sockaddr_in6 *addr)
 	case PEX_MSG_QUERY:
 	case PEX_MSG_PING:
 	case PEX_MSG_PONG:
+	case PEX_MSG_PQC_KEY_ANNOUNCE:
 		break;
 	case PEX_MSG_UPDATE_REQUEST:
 		peer = pex_msg_peer(net, hdr->id, true);

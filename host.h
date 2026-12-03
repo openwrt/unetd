@@ -31,6 +31,8 @@ struct network_peer {
 	uint8_t pqc_pub[SNTRUP761_PUB_SIZE];
 	bool has_pqc_pub;
 	enum network_peer_pqc pqc;
+	uint8_t announced_pqc_pub[SNTRUP761_PUB_SIZE];
+	bool has_announced_pqc_pub;
 	uint8_t psk[CHACHA20_KEY_SIZE];
 	struct pex_pqc_ctx kex_ctx;
 
