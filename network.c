@@ -634,12 +634,23 @@ static void network_teardown(struct network *net)
 }
 
 static void
+network_config_free(struct network *net)
+{
+	if (net->config.data) {
+		explicit_bzero(net->config.data, blob_pad_len(net->config.data));
+		free(net->config.data);
+	}
+
+	explicit_bzero(&net->config, sizeof(net->config));
+}
+
+static void
 network_destroy(struct network *net)
 {
 	network_teardown(net);
 	avl_delete(&networks, &net->node);
 	free(net->net_data);
-	free(net->config.data);
+	network_config_free(net);
 	free(net);
 }
 
@@ -669,9 +680,7 @@ network_set_config(struct network *net, struct blob_attr *config)
 		goto reload;
 
 	network_teardown(net);
-
-	free(net->config.data);
-	memset(&net->config, 0, sizeof(net->config));
+	network_config_free(net);
 
 	net->config.data = blob_memdup(config);
 	blobmsg_parse_attr(network_policy, __NETWORK_ATTR_MAX, tb,
