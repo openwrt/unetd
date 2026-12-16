@@ -676,7 +676,12 @@ network_set_config(struct network *net, struct blob_attr *config)
 	struct blob_attr *tb[__NETWORK_ATTR_MAX];
 	struct blob_attr *cur;
 
-	if (net->config.data && blob_attr_equal(net->config.data, config))
+	/*
+	 * The caller can create the device again before it sends an equal
+	 * config, and a new device has no key, no listen port and no peers.
+	 */
+	if (net->config.data && blob_attr_equal(net->config.data, config) &&
+	    net->ifindex == if_nametoindex(network_name(net)))
 		goto reload;
 
 	network_teardown(net);
