@@ -123,6 +123,22 @@ vxlan_peer_update(struct network *net, struct network_service *s, struct network
 	vxlan_update_fdb_hosts(s->vxlan);
 }
 
+/*
+ * Re-sync the FDB after a reload has restored peer connection state. The
+ * one-shot refresh at tunnel creation (vxlan_tunnel_init) runs before that
+ * state is carried over, so it sees connected=0 and skips every member;
+ * this explicit re-flush is what actually repopulates the FDB after a
+ * reload.
+ */
+static void
+vxlan_fdb_refresh(struct network *net, struct network_service *s)
+{
+	if (!s->vxlan)
+		return;
+
+	vxlan_update_fdb_hosts(s->vxlan);
+}
+
 static void
 vxlan_tunnel_init(struct vxlan_tunnel *vt)
 {
@@ -421,4 +437,5 @@ const struct service_ops vxlan_ops = {
 	.init = vxlan_init,
 	.free = vxlan_free,
 	.peer_update = vxlan_peer_update,
+	.fdb_refresh = vxlan_fdb_refresh,
 };

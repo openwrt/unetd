@@ -194,6 +194,18 @@ void network_services_peer_update(struct network *net, struct network_peer *peer
 	}
 }
 
+void network_services_fdb_refresh(struct network *net)
+{
+	struct network_service *s;
+
+	vlist_for_each_element(&net->services, s, node) {
+		if (!s->ops || !s->ops->fdb_refresh)
+			continue;
+
+		s->ops->fdb_refresh(net, s);
+	}
+}
+
 void network_services_init(struct network *net)
 {
 	vlist_init(&net->services, avl_strcmp, service_update);

@@ -31,6 +31,7 @@ struct service_ops {
 		     struct network_service *s_old);
 	void (*peer_update)(struct network *net, struct network_service *s,
 			    struct network_peer *peer);
+	void (*fdb_refresh)(struct network *net, struct network_service *s);
 	void (*free)(struct network *net, struct network_service *s);
 };
 
@@ -46,6 +47,7 @@ void network_services_init(struct network *net);
 void network_services_free(struct network *net);
 void network_services_add(struct network *net, struct blob_attr *data);
 void network_services_peer_update(struct network *net, struct network_peer *peer);
+void network_services_fdb_refresh(struct network *net);
 
 static inline void network_services_update_start(struct network *net)
 {
