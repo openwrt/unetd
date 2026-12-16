@@ -571,6 +571,7 @@ static void network_reload(struct uloop_timeout *t)
 
 	network_services_update_done(net);
 	network_hosts_update_done(net);
+	network_services_peer_update(net, NULL);
 	uloop_timeout_set(&net->connect_timer, 10);
 
 	net->prev_local_host = NULL;
