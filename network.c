@@ -34,6 +34,8 @@ enum {
 	NETCONF_ATTR_PEX_PORT,
 	NETCONF_ATTR_KEEPALIVE,
 	NETCONF_ATTR_STUN_SERVERS,
+	NETCONF_ATTR_GATEWAYS,
+	NETCONF_ATTR_GATEWAY_MODE,
 	__NETCONF_ATTR_MAX
 };
 
@@ -43,6 +45,8 @@ static const struct blobmsg_policy netconf_policy[__NETCONF_ATTR_MAX] = {
 	[NETCONF_ATTR_PEX_PORT] = { "peer-exchange-port", BLOBMSG_TYPE_INT32 },
 	[NETCONF_ATTR_KEEPALIVE] = { "keepalive", BLOBMSG_TYPE_INT32 },
 	[NETCONF_ATTR_STUN_SERVERS] = { "stun-servers", BLOBMSG_TYPE_ARRAY },
+	[NETCONF_ATTR_GATEWAYS] = { "gateways", BLOBMSG_TYPE_ARRAY },
+	[NETCONF_ATTR_GATEWAY_MODE] = { "gateway-mode", BLOBMSG_TYPE_STRING },
 };
 
 const struct blobmsg_policy network_policy[__NETWORK_ATTR_MAX] = {
@@ -73,6 +77,52 @@ static void network_load_stun_servers(struct network *net, struct blob_attr *dat
 
 	blobmsg_for_each_attr(cur, data, rem)
 		network_stun_server_add(net, blobmsg_get_string(cur));
+}
+
+/*
+ * Global gateway list: host names that act as gateways for the network.
+ * When non-empty, only gateway-to-gateway and gateway-to-host links are
+ * established directly; the remaining hosts reach each other through the
+ * gateways (a single gateway forms a star, multiple gateways form a full
+ * mesh between themselves).
+ */
+static void network_load_gateways(struct network *net, struct blob_attr *data)
+{
+	struct blob_attr *cur;
+	char **gateways, *names;
+	unsigned int count = 0, i = 0;
+	size_t len = 0;
+	int rem;
+
+	blobmsg_for_each_attr(cur, data, rem) {
+		count++;
+		len += strlen(blobmsg_get_string(cur)) + 1;
+	}
+
+	if (!count)
+		return;
+
+	gateways = calloc_a(sizeof(*gateways) * (count + 1), &names, len);
+	if (!gateways)
+		return;
+
+	blobmsg_for_each_attr(cur, data, rem) {
+		const char *name = blobmsg_get_string(cur);
+
+		gateways[i++] = strcpy(names, name);
+		names += strlen(name) + 1;
+	}
+	gateways[i] = NULL;
+
+	net->net_config.gateways = gateways;
+
+	D_NET(net, "loaded %u global gateways", count);
+}
+
+static void network_gateways_free(struct network *net)
+{
+	free(net->net_config.gateways);
+	net->net_config.gateways = NULL;
 }
 
 static void network_load_config_data(struct network *net, struct blob_attr *data)
@@ -113,6 +163,20 @@ static void network_load_config_data(struct network *net, struct blob_attr *data
 	if ((cur = tb[NETCONF_ATTR_STUN_SERVERS]) != NULL &&
 	    blobmsg_check_array(cur, BLOBMSG_TYPE_STRING) > 0)
 		network_load_stun_servers(net, cur);
+
+	if ((cur = tb[NETCONF_ATTR_GATEWAYS]) != NULL &&
+	    blobmsg_check_array(cur, BLOBMSG_TYPE_STRING) > 0)
+		network_load_gateways(net, cur);
+
+	net->net_config.gateway_mode = NETWORK_GATEWAY_MODE_EVEN;
+	if ((cur = tb[NETCONF_ATTR_GATEWAY_MODE]) != NULL) {
+		const char *mode = blobmsg_get_string(cur);
+
+		if (!strcmp(mode, "none"))
+			net->net_config.gateway_mode = NETWORK_GATEWAY_MODE_NONE;
+		else if (strcmp(mode, "even"))
+			D_NET(net, "unknown gateway mode '%s', using even", mode);
+	}
 }
 
 static int network_load_data(struct network *net, struct blob_attr *data)
@@ -549,6 +613,7 @@ static void network_reload(struct uloop_timeout *t)
 	net->prev_local_host = net->net_config.local_host;
 
 	network_stun_free(net);
+	network_gateways_free(net);
 
 	memset(&net->net_config, 0, sizeof(net->net_config));
 
@@ -626,6 +691,7 @@ static void network_teardown(struct network *net)
 	uloop_timeout_cancel(&net->reload_timer);
 	network_do_update(net, false);
 	network_stun_free(net);
+	network_gateways_free(net);
 	network_pex_close(net);
 	network_pex_free(net);
 	network_hosts_free(net);

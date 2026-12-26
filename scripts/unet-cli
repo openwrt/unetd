@@ -55,6 +55,8 @@ const usage_message = `Usage: ${basename(sourcepath())} [<flags>] <file> <comman
 	keepalive=<val>				set keepalive interval (seconds, 0: off, default: ${defaults.keepalive})
 	seed[=<rounds>]				create network private key from seed passphrase
 	stun=[+|-]<host:port>[,<host:port>...]	set/add/remove STUN servers
+	gateways=[+|-]<name>[,<name>...]	set/add/remove gateway hosts
+	gateway_mode=even|none			set gateway mode (default even)
       - host options (add-host, add-local-host, add-ssh-host, set-host):
 	key=<val>				set host public key (required for add-host)
 	port=<val>				set host tunnel port number
@@ -436,6 +438,8 @@ case 'set-config':
 	});
 	set_field("int", net_data.config, "peer-exchange-port", args.pex_port);
 	set_field("array", net_data.config, "stun-servers", args.stun);
+	set_field("array", net_data.config, "gateways", args.gateways);
+	set_field("string", net_data.config, "gateway-mode", args.gateway_mode);
 
 	let seed_arg;
 

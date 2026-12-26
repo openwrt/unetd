@@ -589,6 +589,15 @@ __network_hosts_update_done(struct network *net, bool free_net)
 			host->peer.indirect = true;
 		if (local->gateway && strcmp(local->gateway, network_host_name(host)) != 0)
 			host->peer.indirect = true;
+		if (net->net_config.gateways &&
+		    !network_is_gateway(net, local_name) &&
+		    !network_is_gateway(net, network_host_name(host)) &&
+		    !(host->gateway && strcmp(host->gateway, local_name) == 0) &&
+		    !(local->gateway && strcmp(local->gateway, network_host_name(host)) == 0))
+			host->peer.indirect = true;
+		if (net->net_config.gateways &&
+		    network_is_gateway(net, network_host_name(host)))
+			host->peer.gateway_dirty = true;
 		network_peer_pqc_init(net, &host->peer);
 		vlist_add(&net->peers, &host->peer.node, host->peer.key);
 	}

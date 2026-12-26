@@ -16,6 +16,19 @@ enum network_type {
 	NETWORK_TYPE_DYNAMIC,
 };
 
+enum network_gateway_mode {
+	/*
+	 * Relay each non-gateway host through a single gateway, spreading the
+	 * hosts evenly over the gateway list (default).
+	 */
+	NETWORK_GATEWAY_MODE_EVEN,
+	/*
+	 * Advertise no relayed addresses: non-gateway hosts reach only the
+	 * gateways, never each other.
+	 */
+	NETWORK_GATEWAY_MODE_NONE,
+};
+
 struct wg_ops;
 struct network_group;
 struct network_host;
@@ -56,6 +69,8 @@ struct network {
 		bool local_host_changed;
 		bool pqc;
 		struct blob_attr *stun_list;
+		char **gateways;
+		enum network_gateway_mode gateway_mode;
 	} net_config;
 
 	void *net_data;
