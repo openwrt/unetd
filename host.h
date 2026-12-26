@@ -141,38 +141,69 @@ network_is_gateway(struct network *net, const char *name)
 	return false;
 }
 
-/*
- * Pick the gateway that relays a non-gateway host's traffic. The non-gateway
- * hosts are spread evenly over the gateway list (round-robin in name order),
- * so every gateway carries about the same share of the relayed addresses and
- * no address is advertised through more than one gateway.
- */
-static inline const char *
-network_host_assigned_gateway(struct network *net, struct network_host *host)
+static inline unsigned int
+network_host_non_gateway_rank(struct network *net, struct network_host *host)
 {
 	struct network_host *cur;
-	unsigned int idx = 0, count = 0;
-	char **gw;
+	unsigned int rank = 0;
 
-	if (!net->net_config.gateways)
-		return NULL;
+	if (!host)
+		return 0;
 
-	/* rank of host among the non-gateway hosts (avl order = name order) */
+	/* rank among the non-gateway hosts (avl order = name order) */
 	avl_for_each_element(&net->hosts, cur, node) {
 		if (network_is_gateway(net, network_host_name(cur)))
 			continue;
 		if (cur == host)
 			break;
-		idx++;
+		rank++;
 	}
 
+	return rank;
+}
+
+/*
+ * Pick the gateway that relays a non-gateway host's traffic. The non-gateway
+ * hosts are spread evenly over the gateway list (round-robin in name order),
+ * so every gateway carries about the same share of the relayed addresses and
+ * no address is advertised through more than one gateway.
+ *
+ * Both ends of a (local host, remote host) pair must pick the same gateway,
+ * so the index is the sum of the ranks of both hosts. The sum is symmetric,
+ * making it identical regardless of which end computes it. Only gateway names
+ * present in net->hosts are counted and selected.
+ */
+static inline const char *
+network_host_assigned_gateway(struct network *net, struct network_host *host)
+{
+	struct network_host *cur;
+	unsigned int idx, count = 0;
+	char **gw;
+
+	if (!net->net_config.gateways || !host || !net->net_config.local_host)
+		return NULL;
+
+	idx = network_host_non_gateway_rank(net, host) +
+	      network_host_non_gateway_rank(net, net->net_config.local_host);
+
 	for (gw = net->net_config.gateways; *gw; gw++)
-		count++;
+		if (avl_find_element(&net->hosts, *gw, cur, node))
+			count++;
 
 	if (!count)
 		return NULL;
 
-	return net->net_config.gateways[idx % count];
+	idx %= count;
+
+	for (gw = net->net_config.gateways; *gw; gw++) {
+		if (!avl_find_element(&net->hosts, *gw, cur, node))
+			continue;
+		if (!idx)
+			return *gw;
+		idx--;
+	}
+
+	return NULL;
 }
 
 static inline bool
