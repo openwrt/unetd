@@ -127,6 +127,55 @@ static inline const char *network_peer_name(struct network_peer *peer)
 
 
 static inline bool
+network_is_gateway(struct network *net, const char *name)
+{
+	char **gw;
+
+	if (!net->net_config.gateways || !name)
+		return false;
+
+	for (gw = net->net_config.gateways; *gw; gw++)
+		if (!strcmp(*gw, name))
+			return true;
+
+	return false;
+}
+
+/*
+ * Pick the gateway that relays a non-gateway host's traffic. The non-gateway
+ * hosts are spread evenly over the gateway list (round-robin in name order),
+ * so every gateway carries about the same share of the relayed addresses and
+ * no address is advertised through more than one gateway.
+ */
+static inline const char *
+network_host_assigned_gateway(struct network *net, struct network_host *host)
+{
+	struct network_host *cur;
+	unsigned int idx = 0, count = 0;
+	char **gw;
+
+	if (!net->net_config.gateways)
+		return NULL;
+
+	/* rank of host among the non-gateway hosts (avl order = name order) */
+	avl_for_each_element(&net->hosts, cur, node) {
+		if (network_is_gateway(net, network_host_name(cur)))
+			continue;
+		if (cur == host)
+			break;
+		idx++;
+	}
+
+	for (gw = net->net_config.gateways; *gw; gw++)
+		count++;
+
+	if (!count)
+		return NULL;
+
+	return net->net_config.gateways[idx % count];
+}
+
+static inline bool
 network_host_uses_peer_route(struct network_host *host, struct network *net,
 			    struct network_peer *peer)
 {
@@ -140,8 +189,35 @@ network_host_uses_peer_route(struct network_host *host, struct network *net,
 	    !strcmp(net->net_config.local_host->gateway, network_peer_name(peer)))
 		return true;
 
-	if (!host->gateway)
-		return false;
+	if (!host->gateway) {
+		const char *assigned;
+
+		if (!net->net_config.gateways)
+			return false;
+
+		/*
+		 * In "none" mode no relayed addresses are advertised at all:
+		 * non-gateway hosts reach only the gateways, never each other.
+		 */
+		if (net->net_config.gateway_mode == NETWORK_GATEWAY_MODE_NONE)
+			return false;
+
+		/*
+		 * With a global gateway list, a non-gateway host reaches every
+		 * other non-gateway host through a single gateway, assigned so
+		 * that the relayed addresses are spread evenly over the gateway
+		 * list. Gateways, and a local host that is itself a gateway, are
+		 * always connected directly, so their subnets are never routed
+		 * via a peer.
+		 */
+		if (network_is_gateway(net, network_host_name(net->net_config.local_host)) ||
+		    network_is_gateway(net, network_host_name(host)))
+			return false;
+
+		assigned = network_host_assigned_gateway(net, host);
+
+		return assigned && !strcmp(assigned, network_peer_name(peer));
+	}
 
 	return !strcmp(host->gateway, network_peer_name(peer));
 }
