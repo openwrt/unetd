@@ -58,6 +58,10 @@ struct network_peer {
 
 		uint8_t next_endpoint_idx;
 		union network_endpoint next_endpoint[__ENDPOINT_TYPE_MAX];
+		/* monotonic seconds of the last endpoint change or of traffic
+		 * confirming the current endpoint; used to keep a candidate
+		 * long enough before rotating to the next one
+		 */
 		uint64_t last_ep_update;
 
 		uint64_t rx_bytes, tx_bytes;

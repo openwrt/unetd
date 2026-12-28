@@ -615,6 +615,17 @@ void network_hosts_update_done(struct network *net)
 	return __network_hosts_update_done(net, false);
 }
 
+/*
+ * Minimum time in seconds a candidate endpoint is kept before the next one
+ * is tried. A WireGuard handshake needs at least a round trip to complete,
+ * and the response can be delayed or lost on lossy paths. Rotating the
+ * candidate on every connect timer run would switch the WireGuard endpoint
+ * every second, which aborts handshakes that are still in flight, so a peer
+ * with multiple candidate addresses (e.g. a static/DDNS endpoint, addresses
+ * learned via PEX and endpoint notifications) may never finish connecting.
+ */
+#define EP_CANDIDATE_TRY_TIME 5
+
 static union network_endpoint *
 network_peer_next_endpoint(struct network_peer *peer)
 {
@@ -676,7 +687,18 @@ network_hosts_connect_cb(struct uloop_timeout *t)
 		if (peer->state.connected || peer->indirect)
 			continue;
 
-		ep = network_peer_next_endpoint(peer);
+		/*
+		 * Keep the current endpoint candidate until it had enough time
+		 * to complete a handshake, or until traffic confirmed it, before
+		 * rotating to the next candidate.
+		 */
+		if (peer->state.endpoint.sa.sa_family &&
+		    unet_gettime() - peer->state.last_ep_update <
+		    EP_CANDIDATE_TRY_TIME)
+			ep = &peer->state.endpoint;
+		else
+			ep = network_peer_next_endpoint(peer);
+
 		if (!ep)
 			continue;
 

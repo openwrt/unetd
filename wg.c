@@ -52,6 +52,13 @@ wg_peer_set_connected(struct network *net, struct network_peer *peer, bool val)
 		return;
 
 	peer->state.connected = val;
+	/*
+	 * A connection state change means the current endpoint either just
+	 * proved to work or stopped working; refresh the timestamp so the
+	 * connect timer gives it a full retry window before rotating to the
+	 * next candidate.
+	 */
+	peer->state.last_ep_update = unet_gettime();
 	network_services_peer_update(net, peer);
 }
 
@@ -109,6 +116,7 @@ void wg_peer_set_last_handshake(struct network *net, struct network_peer *peer,
 	if (sec <= net->net_config.keepalive) {
 		if (peer->state.idle > sec)
 			peer->state.idle = sec;
+		peer->state.last_ep_update = unet_gettime();
 		wg_peer_set_connected(net, peer, true);
 	}
 }
@@ -126,6 +134,7 @@ void wg_peer_set_rx_bytes(struct network *net, struct network_peer *peer,
 
 	if (diff > 0) {
 		peer->state.idle = 0;
+		peer->state.last_ep_update = unet_gettime();
 		wg_peer_set_connected(net, peer, true);
 	}
 }
@@ -147,5 +156,6 @@ void wg_peer_set_endpoint(struct network *net, struct network_peer *peer,
 
 	memset(&peer->state.endpoint, 0, sizeof(peer->state.endpoint));
 	memcpy(&peer->state.endpoint, data, len);
+	peer->state.last_ep_update = unet_gettime();
 	network_pex_event(net, peer, PEX_EV_ENDPOINT_CHANGE);
 }
