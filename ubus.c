@@ -143,6 +143,8 @@ __network_dump(struct blob_buf *buf, struct network *net)
 
 		p = blobmsg_open_table(buf, network_peer_name(peer));
 
+		blobmsg_add_b64(buf, "public_key", peer->key, sizeof(peer->key));
+
 		str = blobmsg_alloc_string_buffer(buf, "address", INET6_ADDRSTRLEN);
 		inet_ntop(AF_INET6, &peer->local_addr.in6, str, INET6_ADDRSTRLEN);
 		blobmsg_add_string_buffer(buf);
